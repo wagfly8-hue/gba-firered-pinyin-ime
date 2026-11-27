@@ -1,6 +1,6 @@
 # GBA Pokémon FireRed (BPRE) Chinese Pinyin IME
 
-一个自包含、可复用的 **GBA 宝可梦火红（`BPRE` 1.0 / `pokefirered`）离线中文拼音输入法模块**（方案 A：命名界面第 4 页 / Page 3），基于 ARMIPS 汇编补丁实现，无第三方 Python 依赖，已通过 GBA 模拟器端到端实机验证。
+一个自包含、可复用的 **GBA 宝可梦火红（`BPRE` 1.0 / `pokefirered`）离线中文拼音输入法模块**，基于 ARMIPS 汇编补丁实现，无第三方 Python 依赖，已通过 GBA 模拟器端到端实机验证。
 
 ## 核心特性
 
@@ -87,7 +87,7 @@ python build_pinyin_ime_bpre.py \
 
 - 仅支持 **宝可梦火红（`BPRE` 1.0）及 `pokefirered` 衍生改版**。
 - 绿宝石（`BPEE`）请使用对应的绿宝石版本模块 `gba-emerald-pinyin-ime`。
-- <img width="240" height="160" alt="image" src="https://github.com/user-attachments/assets/669c095b-9ac8-4443-94c5-13b9683b2762" />
+<img width="240" height="160" alt="image" src="https://github.com/user-attachments/assets/669c095b-9ac8-4443-94c5-13b9683b2762" />
 <img width="240" height="160" alt="image" src="https://github.com/user-attachments/assets/2317a5f3-9778-4895-8ed2-e8ac01af2363" />
 
 
