@@ -1,0 +1,1583 @@
+; ============================================================================
+; Reusable GBA Pokemon FireRed (BPRE) Chinese Pinyin IME (Solution A - Page 3)
+; Auto-generated from naming_pinyin_bpre.asm.tmpl by build_pinyin_ime_bpre.py
+; ============================================================================
+; Memory layout inside sNamingScreen (expanded 0x1E40 -> 0x1EA0, +0x60 bytes):
+;   +0x1E40..0x1E47: pyBuf[8]     (ASCII 'a'..'z', 0-terminated, max 6)
+;   +0x1E48:         pyLen        (u8, 0..6)
+;   +0x1E49:         candPage     (u8, 0..N-1, 6 cands per page)
+;   +0x1E4A:         activeWinId  (u8, cached WIN_KB_PAGE_1 or 2 for live redraw)
+;   +0x1E4B:         nameMaxChars (u8, cached for underline bounds)
+;   +0x1E4C..0x1E57: candChars[12](6 x {hi, lo} 2-byte Chinese ROM codes, 0 = empty)
+;   +0x1E58..0x1E67: nameByteX[16](per-byte X offset in Name window, 0xFF = 2nd byte)
+;   +0x1E68:         nameEndByte  (u8)
+;   +0x1E69:         nameEndX     (u8)
+;   +0x1E6A..0x1E6B: candTotal    (u16 total matching chars for L/R paging)
+;   +0x1E6C:         cursorReady  (u8, 1 after first SetCursorPos)
+; ============================================================================
+
+; 1) Expand sNamingScreen EWRAM alloc size from 0x1E40 -> 0x1EA0
+.org {ADDR_ALLOC_SIZE}
+    {ALLOC_PATCH_INSN}
+
+; 2) Zero-init IME extra state (+0x1E40..+0x1E9F) on NamingScreen_Init
+.org {HOOK_NAMING_ZERO_IME}
+    ldr  r0, [pc, #0]
+    bx   r0
+    .dw (Hook_NamingZeroIME | 1)
+    nop
+
+; 3) Default to Pinyin page (curPage=3, BG1=PINYIN blue, BG2=SYMBOLS on-deck)
+.org {ADDR_FADEIN_INIT_PAGE}
+    mov  r1, #3
+.org {ADDR_FADEIN_BG2_TM_PTR}
+    .dw {GFX_TM_SYMBOLS}
+.org {ADDR_FADEIN_BG2_PRINT_PAGE}
+    mov  r1, #2
+.org {ADDR_FADEIN_BG1_PRINT_PAGE}
+    mov  r1, #3
+
+; 4) Expand page cycle modulo from 3 -> 4 (SYMBOLS -> UPPER -> LOWER -> PINYIN -> SYMBOLS)
+.org {ADDR_SWAP_MOD_IMM}
+    mov  r1, #4
+.org {ADDR_SLIDEOFF_MOD_IMM}
+    mov  r1, #4
+
+; 5) Redirect 3-entry page tables to 4-entry tables in free space
+.org {ADDR_TBL_PAGE_TO_NEXT_GFX_PTR}
+    .dw TblPageToNextGfxId
+.org {ADDR_TBL_PAGE_TO_NEXT_KB_PTR}
+    .dw TblPageToNextKbId
+.org {ADDR_TBL_PAGE_TO_KB_PTR}
+    .dw TblPageToKbId
+.org {ADDR_TBL_NEXT_KB_TM_PTR}
+    .dw TblNextKeyboardTilemaps
+.org {ADDR_TBL_COL_COUNTS_PTR_1}
+    .dw TblPageColumnCounts
+.org {ADDR_TBL_COL_COUNTS_PTR_2}
+    .dw TblPageColumnCounts
+
+; 6) Expand PageSwap text subsprites 24x8 -> 32x16 (BPRE 4-byte Subsprite struct)
+.org {ADDR_BTN_SUBSPRITE}
+    .db 0xF0, 0xF8
+    .dh 0x4005  ; x=-16, y=-8, 32x8, tileOffset=0, priority=1
+    .db 0xF0, 0x00
+    .dh 0x4045  ; x=-16, y= 0, 32x8, tileOffset=4, priority=1
+
+; 7) Redirect PageSwap button palette/tag tables & clamp subspriteTableNum for page=3
+.org {ADDR_BTN_PALS_PTR}
+    .dw PinyinBtnPals
+.org {ADDR_BTN_TAGS_PTR}
+    .dw PinyinBtnTags
+.org {HOOK_BTN_ANIM_CLAMP}
+    ldr  r0, [pc, #0]
+    bx   r0
+    .dw (Hook_BtnAnimClamp | 1)
+
+; 8) Expand NamingScreen SpriteSheets to include Chinese buttons + tag=12 ("拼音")
+.org {ADDR_SPRITE_SHEETS_PTR}
+    .dw ExtendedSpriteSheets
+
+; 9) Hook PrintKeyboardKeys(winId, page)
+.org {HOOK_DRAW_KBD_PAGE_TEXT}
+    ldr  r3, [pc, #0]
+    bx   r3
+    .dw (Hook_DrawKeyboardPageText | 1)
+
+; 10) Hook Input_Enabled for L/R candidate paging (and R page swap when pyLen==0)
+.org {HOOK_MAIN_KEYS}
+    ldr  r3, [pc, #0]
+    bx   r3
+    .dw (Hook_MainKeys | 1)
+
+; 11) Hook AddTextCharacter & DeleteTextCharacter
+.org {HOOK_ADD_TEXT_CHAR}
+    ldr  r3, [pc, #0]
+    bx   r3
+    .dw (Hook_AddTextCharacter | 1)
+
+.org {HOOK_DELETE_TEXT_CHAR}
+    ldr  r3, [pc, #0]
+    bx   r3
+    .dw (Hook_DeleteTextCharacter | 1)
+
+; 12) Hook DrawTextEntry & SpriteCB_Underscore (variable-width 2-byte Hanzi +12px / 1-byte +8px)
+.org {HOOK_UPDATE_NAME_DISP}
+    ldr  r3, [pc, #0]
+    bx   r3
+    .dw (Hook_UpdateNameDisplay | 1)
+
+.org {HOOK_UNDERLINE_CB}
+    ldr  r3, [pc, #0]
+    bx   r3
+    .dw (Hook_UnderlineCallback | 1)
+
+; 13) Hook SetCursorPos (entry clamp, col X for 9-col Pinyin grid, Row 0 Y=87) & HandleDpadMovement
+.org {HOOK_MOVE_CURSOR_ENTRY}
+    ldr  r3, [pc, #0]
+    bx   r3
+    .dw (Hook_MoveCursorEntry | 1)
+
+.org {HOOK_CURSOR_COL_X}
+    ldr  r3, [pc, #0]
+    bx   r3
+    .dw (Hook_CursorColX | 1)
+
+.org {HOOK_CURSOR_ROW_Y}
+    ldr  r0, [pc, #0]
+    bx   r0
+    .dw (Hook_CursorRowY | 1)
+
+.org {HOOK_DPAD_MOVE_CURSOR}
+    ldr  r3, [pc, #0]
+    bx   r3
+    .dw (Hook_DpadMoveCursor | 1)
+
+; ============================================================================
+; Free-space Assets & BPRE Pinyin IME Implementation
+; ============================================================================
+.org {FREE_SPACE_IME}
+.align 4
+PinyinDict:
+    .incbin "{ASSET_DIR}/pinyin_dict.bin"
+
+.align 4
+PinyinBtnTiles:
+    .incbin "{ASSET_DIR}/pinyin_btn.bin"
+.align 4
+BtnUpperTiles:
+    .incbin "{ASSET_DIR}/btn_upper.bin"
+.align 4
+BtnLowerTiles:
+    .incbin "{ASSET_DIR}/btn_lower.bin"
+.align 4
+BtnOthersTiles:
+    .incbin "{ASSET_DIR}/btn_others.bin"
+.align 4
+BtnBackTiles:
+    .incbin "{ASSET_DIR}/btn_back.bin"
+.align 4
+BtnOkTiles:
+    .incbin "{ASSET_DIR}/btn_ok.bin"
+.align 4
+BtnBoxTiles:
+    .incbin "{ASSET_DIR}/btn_box.bin"
+.align 4
+BtnPillTiles:
+    .incbin "{ASSET_DIR}/btn_pill.bin"
+
+.align 4
+; BPRE 4-page cycle: 0=SYMBOLS, 1=UPPER, 2=LOWER, 3=PINYIN
+TblPageToNextGfxId:
+    .db 0, 2, 3, 1  ; 0(SYM)->0(UPPER), 1(UP)->2(LOWER), 2(LOW)->3(PINYIN), 3(PY)->1(OTHERS)
+TblPageToNextKbId:
+    .db 1, 0, 3, 2  ; 0->1(UP), 1->0(LOW), 2->3(PY), 3->2(SYM)
+TblPageToKbId:
+    .db 2, 1, 0, 3  ; 0->2(SYM), 1->1(UP), 2->0(LOW), 3->3(PY)
+TblPageColumnCounts:
+    .db 8, 8, 6, 9  ; kbId 0(LOW)=8, 1(UP)=8, 2(SYM)=6, 3(PY)=9
+
+.align 4
+TblNextKeyboardTilemaps:
+    .dw {GFX_TM_UPPER}   ; curPage=0(SYM) -> next UPPER
+    .dw {GFX_TM_LOWER}   ; curPage=1(UP)  -> next LOWER
+    .dw {GFX_TM_UPPER}   ; curPage=2(LOW) -> next PINYIN (blue tilemap)
+    .dw {GFX_TM_SYMBOLS} ; curPage=3(PY)  -> next SYMBOLS
+
+.align 4
+PinyinBtnPals:
+    .dh 1, 3, 2, 1       ; UPPER(blue), OTHERS(green), LOWER(red), PINYIN(blue)
+PinyinBtnTags:
+    .dh 4, 6, 5, 12      ; GFXTAG: UPPER=4, OTHERS=6, LOWER=5, PINYIN=12
+
+.align 4
+ExtendedSpriteSheets:
+    .dw BtnBackTiles,    0x000001E0 ; tag 0: 退格 / B BUTTON
+    .dw BtnOkTiles,      0x000101E0 ; tag 1: 确定 / START>
+    .dw BtnBoxTiles,     0x00020280 ; tag 2: page swap frame
+    .dw BtnPillTiles,    0x00030100 ; tag 3: page swap pill
+    .dw BtnUpperTiles,   0x00040100 ; tag 4: 大写 (32x16)
+    .dw BtnLowerTiles,   0x00050100 ; tag 5: 小写 (32x16)
+    .dw BtnOthersTiles,  0x00060100 ; tag 6: 符号 (32x16)
+    .dw {GFX_TAG7_CUR1}, 0x00070080 ; tag 7: cursor 1
+    .dw {GFX_TAG8_CUR2}, 0x00080080 ; tag 8: cursor 2
+    .dw {GFX_TAG9_CUR3}, 0x00090080 ; tag 9: cursor 3
+    .dw {GFX_TAGA_ARROW},0x000A0020 ; tag A: arrow
+    .dw {GFX_TAGB_UNDER},0x000B0020 ; tag B: underscore
+    .dw PinyinBtnTiles
+    .dh 0x0100, 0x000C              ; tag C: 拼音 (32x16)
+    .dw 0, 0
+
+.align 4
+ColorBlueText:
+    .db 0x0D, 0x01, 0x02, 0x00      ; bg=13(blue), fg=1(white), shadow=2(dark grey)
+StrPinPrompt:
+    .db {BYTES_PINYIN}, 0xFF        ; "拼音"
+StrDelKey:
+    .db {BYTES_DEL}, 0xFF           ; "退"
+
+.align 2
+CallR3:
+    bx   r3
+
+.align 2
+CallR12:
+    bx   r12
+    .pool
+
+; ----------------------------------------------------------------------------
+; Hook_NamingZeroIME: zero-init +0x1E40..+0x1E9F on NamingScreen_Init
+; ----------------------------------------------------------------------------
+.align 2
+Hook_NamingZeroIME:
+    push {r4-r6, lr}
+    ldr  r4, ={RAM_NAMING_SCREEN_PTR}
+    ldr  r0, [r4, #0]
+    ldr  r1, =0x00001E40
+    add  r1, r0, r1
+    mov  r2, #0
+    mov  r3, #0
+@@ZeroLoop:
+    str  r2, [r1, r3]
+    add  r3, #4
+    cmp  r3, #0x60
+    blt  @@ZeroLoop
+    ldr  r1, =0x00001E10
+    add  r0, r0, r1
+    ldr  r3, ={RET_NAMING_ZERO_IME}
+    bx   r3
+    .pool
+
+; ----------------------------------------------------------------------------
+; Hook_BtnAnimClamp: clamp subspriteTableNum=0 for page=3 ("拼音")
+; ----------------------------------------------------------------------------
+.align 2
+Hook_BtnAnimClamp:
+    add  r6, #0x42
+    mov  r1, #0x3F
+    cmp  r5, #3
+    bne  @@OrigAnim
+    mov  r1, #0
+    b    @@StoreAnim
+@@OrigAnim:
+    and  r1, r5
+@@StoreAnim:
+    ldrb r2, [r6, #0]
+    mov  r0, #64
+    neg  r0, r0
+    and  r0, r2
+    orr  r0, r1
+    strb r0, [r6, #0]
+    pop  {r3}
+    mov  r8, r3
+    pop  {r4, r5, r6}
+    pop  {r0}
+    bx   r0
+    .pool
+
+; ----------------------------------------------------------------------------
+; DrawPinyinSeparator(winId in r0): draws crisp 1px dark line at y=15 in Win
+; Note: BPRE struct Window is 12 bytes (width at +3, tileData at +8)!
+; ----------------------------------------------------------------------------
+.align 2
+DrawPinyinSeparator:
+    push {r4-r5, lr}
+    lsl  r1, r0, #1
+    add  r0, r1, r0      ; winId * 3
+    lsl  r0, r0, #2      ; winId * 12
+    ldr  r1, ={RAM_GWINDOWS}
+    add  r0, r0, r1
+    ldrb r4, [r0, #3]    ; width in tiles (19)
+    ldr  r5, [r0, #8]    ; tileData ptr
+    mov  r0, #32
+    mul  r0, r4          ; tile row 1 offset
+    add  r5, r5, r0
+    add  r5, #28         ; bottom pixel line of tile row 1 (y = 15)
+    ldr  r1, =0x22222222
+    mov  r2, #0
+@@SepLoop:
+    cmp  r2, r4
+    bge  @@SepDone
+    str  r1, [r5, #0]
+    add  r5, #32
+    add  r2, #1
+    b    @@SepLoop
+@@SepDone:
+    pop  {r4-r5, pc}
+    .pool
+
+; ----------------------------------------------------------------------------
+; LookupPinyin(): scans PinyinDict prefix matches -> populates IME_CANDS & TOTAL
+; ----------------------------------------------------------------------------
+.align 2
+LookupPinyin:
+    push {r4-r7, lr}
+    sub  sp, #16
+    ldr  r4, ={RAM_NAMING_SCREEN_PTR}
+    ldr  r4, [r4]
+
+    ldr  r0, =0x00001E4C
+    add  r0, r4, r0
+    mov  r1, #0
+    str  r1, [r0, #0]
+    str  r1, [r0, #4]
+    str  r1, [r0, #8]
+    ldr  r0, =0x00001E6A
+    add  r0, r4, r0
+    strh r1, [r0, #0]
+
+    ldr  r0, =0x00001E48
+    add  r0, r4, r0
+    ldrb r5, [r0, #0]    ; pyLen
+    cmp  r5, #0
+    beq  @@DoneEmpty
+
+    ldr  r6, =PinyinDict
+    ldrh r7, [r6, #0]    ; numSyllables
+    mov  r0, r6
+    add  r0, #8
+    str  r0, [sp, #0]    ; entries base
+    str  r7, [sp, #4]    ; numSyllables
+    ldr  r1, =0x00001E40
+    add  r1, r4, r1
+    str  r1, [sp, #8]    ; pyBuf ptr
+
+    ldr  r0, =0x00001E49
+    add  r0, r4, r0
+    ldrb r0, [r0, #0]    ; candPage
+    mov  r1, #6
+    mul  r0, r1
+    str  r0, [sp, #12]   ; startIdx = candPage * 6
+
+    mov  r6, #0          ; totalMatched
+    mov  r7, #0          ; collected (0..6)
+    mov  r2, #0          ; syllable index
+@@LoopSyl:
+    ldr  r0, [sp, #4]
+    cmp  r2, r0
+    bge  @@FinishScan
+    mov  r0, #12
+    mul  r0, r2
+    ldr  r1, [sp, #0]
+    add  r3, r1, r0      ; &entries[r2]
+    ldr  r1, [sp, #8]    ; pyBuf
+    mov  r0, #0
+@@CmpLoop:
+    cmp  r0, r5
+    bge  @@PrefixMatch
+    push {r2, r3}
+    ldrb r2, [r3, r0]
+    ldrb r3, [r1, r0]
+    cmp  r2, r3
+    pop  {r2, r3}
+    bne  @@NoMatch
+    add  r0, #1
+    b    @@CmpLoop
+@@NoMatch:
+    cmp  r6, #0
+    bne  @@FinishScan
+    add  r2, #1
+    b    @@LoopSyl
+
+@@PrefixMatch:
+    ldrh r0, [r3, #10]   ; charCount
+    ldrh r1, [r3, #8]    ; charStart
+    push {r2}
+    mov  r2, #0
+@@CharLoop:
+    cmp  r2, r0
+    bge  @@CharLoopEnd
+    ldr  r3, [sp, #16]   ; startIdx (12 + 4 pushed r2)
+    cmp  r6, r3
+    blt  @@NextChar
+    cmp  r7, #6
+    bge  @@NextChar
+    push {r0-r2}
+    add  r1, r1, r2
+    lsl  r1, r1, #1
+    ldr  r0, =PinyinDict
+    ldrh r2, [r0, #0]
+    mov  r3, #12
+    mul  r2, r3
+    add  r0, #8
+    add  r0, r0, r2      ; charPool base
+    add  r0, r0, r1
+    ldrb r1, [r0, #0]
+    ldrb r2, [r0, #1]
+    ldr  r3, =0x00001E4C
+    add  r3, r4, r3
+    lsl  r0, r7, #1
+    add  r3, r3, r0
+    strb r1, [r3, #0]
+    strb r2, [r3, #1]
+    add  r7, #1
+    pop  {r0-r2}
+@@NextChar:
+    add  r6, #1
+    add  r2, #1
+    b    @@CharLoop
+@@CharLoopEnd:
+    pop  {r2}
+    add  r2, #1
+    b    @@LoopSyl
+
+@@FinishScan:
+    ldr  r0, =0x00001E6A
+    add  r0, r4, r0
+    strh r6, [r0, #0]
+@@DoneEmpty:
+    add  sp, #16
+    pop  {r4-r7, pc}
+    .pool
+
+; ----------------------------------------------------------------------------
+; DrawPinyinPage(winId in r0): renders Row 0 candidate bar + Rows 1..3 keys
+; ----------------------------------------------------------------------------
+.align 2
+DrawPinyinPage:
+    push {r4-r7, lr}
+    sub  sp, #24
+    mov  r4, r0          ; r4 = winId
+    ldr  r5, ={RAM_NAMING_SCREEN_PTR}
+    ldr  r5, [r5]
+    ldr  r1, =0x00001E4A
+    add  r1, r5, r1
+    strb r4, [r1, #0]    ; save activeWinId
+
+    mov  r0, r4
+    mov  r1, #0xDD       ; PIXEL_FILL(13) blue background
+    ldr  r3, ={FN_FILL_WINDOW_PIXEL_BUF}
+    bl   CallR3
+
+    bl   LookupPinyin
+
+    ; Print pyBuf (or "拼音" prompt when empty) at x=4, y=1
+    ldr  r0, =0x00001E48
+    add  r0, r5, r0
+    ldrb r0, [r0, #0]
+    cmp  r0, #0
+    bne  @@HasPyInput
+    ldr  r0, =StrPinPrompt
+    b    @@DoPrintPy
+@@HasPyInput:
+    ldr  r1, =0x00001E40
+    add  r1, r5, r1
+    add  r2, sp, #12
+    mov  r3, #0
+@@ConvPy:
+    ldrb r6, [r1, r3]
+    cmp  r6, #0
+    beq  @@ConvPyDone
+    add  r6, #0x74       ; 'a'(0x61) + 0x74 = 0xD5
+    strb r6, [r2, r3]
+    add  r3, #1
+    cmp  r3, #6
+    blt  @@ConvPy
+@@ConvPyDone:
+    mov  r6, #0xF0       ; ':'
+    strb r6, [r2, r3]
+    add  r3, #1
+    mov  r6, #0xFF
+    strb r6, [r2, r3]
+    mov  r0, r2
+@@DoPrintPy:
+    ldr  r1, =ColorBlueText
+    str  r1, [sp, #0]
+    mov  r1, #0xFF
+    str  r1, [sp, #4]
+    str  r0, [sp, #8]
+    mov  r0, r4
+    mov  r1, #1          ; FONT_NORMAL_COPY_1
+    mov  r2, #4
+    mov  r3, #1
+    ldr  r6, ={FN_ADD_TEXT_PRINTER_PARAM3}
+    mov  r12, r6
+    bl   CallR12
+
+    ; Print up to 6 candidates on Row 0: cols 3..8 -> x = 56, 72, 88, 104, 120, 136
+    mov  r6, #0
+@@CandDrawLoop:
+    cmp  r6, #6
+    bge  @@DrawKeysGrid
+    ldr  r0, =0x00001E4C
+    add  r0, r5, r0
+    lsl  r1, r6, #1
+    add  r0, r0, r1
+    ldrb r1, [r0, #0]
+    ldrb r2, [r0, #1]
+    cmp  r1, #0
+    beq  @@DrawKeysGrid
+    add  r3, sp, #12
+    strb r1, [r3, #0]
+    strb r2, [r3, #1]
+    mov  r0, #0xFF
+    strb r0, [r3, #2]
+
+    ldr  r0, =ColorBlueText
+    str  r0, [sp, #0]
+    mov  r0, #0xFF
+    str  r0, [sp, #4]
+    str  r3, [sp, #8]
+    mov  r0, r4
+    mov  r1, #1
+    lsl  r2, r6, #4
+    add  r2, #56
+    mov  r3, #1
+    ldr  r7, ={FN_ADD_TEXT_PRINTER_PARAM3}
+    mov  r12, r7
+    bl   CallR12
+    add  r6, #1
+    b    @@CandDrawLoop
+
+@@DrawKeysGrid:
+    mov  r6, #0
+@@KeyLoop:
+    cmp  r6, #27
+    bge  @@FlushWin
+    ; row = r6 / 9 (0..2), col = r6 % 9 (0..8) via 2-step subtraction (no libgcc dependency)
+    mov  r7, #0
+    mov  r2, r6
+@@Div9Loop:
+    cmp  r2, #9
+    blt  @@Div9Done
+    sub  r2, #9
+    add  r7, #1
+    b    @@Div9Loop
+@@Div9Done:
+    cmp  r6, #26
+    beq  @@IsDelKey
+    mov  r1, #0xD5
+    add  r1, r1, r6      ; 'a'..'z'
+    add  r3, sp, #12
+    strb r1, [r3, #0]
+    mov  r0, #0xFF
+    strb r0, [r3, #1]
+    lsl  r2, r2, #4
+    add  r2, #11         ; x = 11 + col*16
+    b    @@DoPrintKey
+@@IsDelKey:
+    ldr  r3, =StrDelKey  ; "退"
+    lsl  r2, r2, #4
+    add  r2, #8          ; x = 8 + col*16
+@@DoPrintKey:
+    ldr  r0, =ColorBlueText
+    str  r0, [sp, #0]
+    mov  r0, #0xFF
+    str  r0, [sp, #4]
+    str  r3, [sp, #8]
+    mov  r0, r4
+    mov  r1, #1
+    add  r7, #1          ; grid row 1..3
+    lsl  r3, r7, #4
+    add  r3, #1          ; y = 17, 33, 49
+    ldr  r7, ={FN_ADD_TEXT_PRINTER_PARAM3}
+    mov  r12, r7
+    bl   CallR12
+    add  r6, #1
+    b    @@KeyLoop
+
+@@FlushWin:
+    mov  r0, r4
+    bl   DrawPinyinSeparator
+    mov  r0, r4
+    mov  r1, #2
+    ldr  r3, ={FN_COPY_WINDOW_TO_VRAM}
+    bl   CallR3
+    mov  r0, r4
+    ldr  r3, ={FN_PUT_WINDOW_TILEMAP}
+    bl   CallR3
+    bl   ClampPinyinCursorIfCreated
+
+    add  sp, #24
+    pop  {r4-r7, pc}
+    .pool
+
+; ----------------------------------------------------------------------------
+; CountVisibleCands(): returns r0 = 0..6 (clobbers r0-r3 only)
+; ----------------------------------------------------------------------------
+.align 2
+CountVisibleCands:
+    ldr  r1, ={RAM_NAMING_SCREEN_PTR}
+    ldr  r1, [r1]
+    ldr  r2, =0x00001E4C
+    add  r1, r1, r2
+    mov  r0, #0
+@@CntCandLoop:
+    cmp  r0, #6
+    bge  @@CntCandDone
+    lsl  r2, r0, #1
+    ldrb r3, [r1, r2]
+    cmp  r3, #0
+    beq  @@CntCandDone
+    add  r0, #1
+    b    @@CntCandLoop
+@@CntCandDone:
+    bx   lr
+    .pool
+
+; ----------------------------------------------------------------------------
+; ClampPinyinCursorIfCreated(): snaps cursor off empty Row 0 / invalid cols
+; ----------------------------------------------------------------------------
+.align 2
+ClampPinyinCursorIfCreated:
+    push {r4-r5, lr}
+    sub  sp, #8
+    ldr  r4, ={RAM_NAMING_SCREEN_PTR}
+    ldr  r4, [r4]
+    ldr  r0, =0x00001E6C
+    ldrb r0, [r4, r0]
+    cmp  r0, #0
+    beq  @@ClampDone
+    ldr  r3, ={FN_CUR_KB_ID}
+    bl   CallR3
+    cmp  r0, #3
+    bne  @@ClampDone
+
+    mov  r0, sp
+    mov  r1, sp
+    add  r1, #2
+    ldr  r3, ={FN_GET_CURSOR_POS}
+    bl   CallR3
+    mov  r2, sp
+    mov  r3, #0
+    ldsh r4, [r2, r3]
+    mov  r3, #2
+    ldsh r5, [r2, r3]
+    cmp  r5, #0
+    bne  @@ClampDone
+
+    bl   CountVisibleCands
+    cmp  r0, #0
+    bne  @@CheckCandBounds
+    mov  r0, #0
+    mov  r1, #1
+    ldr  r3, ={FN_MOVE_CURSOR_TO_GRID}
+    bl   CallR3
+    b    @@ClampDone
+
+@@CheckCandBounds:
+    cmp  r4, #3
+    blt  @@SnapCand3
+    add  r0, #2
+    cmp  r4, r0
+    ble  @@ClampDone
+    mov  r1, #0
+    ldr  r3, ={FN_MOVE_CURSOR_TO_GRID}
+    bl   CallR3
+    b    @@ClampDone
+@@SnapCand3:
+    mov  r0, #3
+    mov  r1, #0
+    ldr  r3, ={FN_MOVE_CURSOR_TO_GRID}
+    bl   CallR3
+
+@@ClampDone:
+    add  sp, #8
+    pop  {r4-r5, pc}
+    .pool
+
+; ----------------------------------------------------------------------------
+; Hook_MoveCursorEntry: mark cursorReady & clamp Row 0 on Pinyin page
+; ----------------------------------------------------------------------------
+.align 2
+Hook_MoveCursorEntry:
+    push {r0, r1, r4, lr}
+    ldr  r1, ={RAM_NAMING_SCREEN_PTR}
+    ldr  r1, [r1]
+    ldr  r2, =0x00001E6C
+    mov  r0, #1
+    strb r0, [r1, r2]
+    ldr  r3, ={FN_CUR_KB_ID}
+    bl   CallR3
+    cmp  r0, #3
+    bne  @@EntryOrig
+    ldr  r0, [sp, #4]
+    lsl  r0, r0, #16
+    asr  r0, r0, #16
+    cmp  r0, #0
+    bne  @@EntryOrig
+    bl   CountVisibleCands
+    cmp  r0, #0
+    bne  @@EntryClampCol
+    mov  r0, #1
+    str  r0, [sp, #4]
+    b    @@EntryOrig
+@@EntryClampCol:
+    mov  r4, r0
+    ldr  r0, [sp, #0]
+    lsl  r0, r0, #16
+    asr  r0, r0, #16
+    cmp  r0, #3
+    bge  @@EntryUpperCol
+    mov  r0, #3
+    str  r0, [sp, #0]
+    b    @@EntryOrig
+@@EntryUpperCol:
+    add  r4, #2
+    cmp  r0, r4
+    ble  @@EntryOrig
+    str  r4, [sp, #0]
+@@EntryOrig:
+    pop  {r0, r1, r4}
+    pop  {r3}
+    mov  lr, r3
+    push {r4-r7, lr}
+    mov  r7, r8
+    push {r7}
+    lsl  r0, r0, #16
+    ldr  r3, ={RET_MOVE_CURSOR_ENTRY}
+    bx   r3
+    .pool
+
+; ----------------------------------------------------------------------------
+; Hook_CursorColX: 16px grid X for Pinyin page (col*16 + 38), else original table
+; Live regs: r5 = cursorSprite, r6 = col
+; ----------------------------------------------------------------------------
+.align 2
+Hook_CursorColX:
+    ldr  r3, ={FN_CUR_KB_ID}
+    bl   CallR3
+    lsl  r0, r0, #24
+    lsr  r0, r0, #24
+    cmp  r0, #3
+    bne  @@OrigColX
+    lsl  r0, r6, #4      ; col * 16
+    add  r0, #0x26       ; + 38
+    b    @@DoneColX
+@@OrigColX:
+    ldr  r1, ={ADDR_TBL_COL_X_ORIG}
+    lsl  r0, r0, #3      ; kbId * 8
+    add  r0, r6, r0
+    ldrb r0, [r1, r0]
+    add  r0, #0x26
+@@DoneColX:
+    ldr  r3, ={RET_CURSOR_COL_X}
+    bx   r3
+    .pool
+
+; ----------------------------------------------------------------------------
+; Hook_CursorRowY: Pinyin Row 0 cursor at y=87 (1px above divider)
+; ----------------------------------------------------------------------------
+.align 2
+Hook_CursorRowY:
+    cmp  r7, #0
+    bne  @@NormalRowY
+    push {r1-r3}
+    mov  r2, lr
+    push {r2}
+    ldr  r3, ={FN_CUR_KB_ID}
+    bl   CallR3
+    pop  {r2}
+    mov  lr, r2
+    pop  {r1-r3}
+    cmp  r0, #3
+    bne  @@NormalRowY
+    mov  r0, #0x57       ; 87px
+    b    @@StoreRowY
+@@NormalRowY:
+    lsl  r0, r7, #16
+    asr  r0, r0, #12
+    add  r0, #0x58
+@@StoreRowY:
+    strh r0, [r5, #0x22]
+    ldr  r0, ={RET_CURSOR_ROW_Y}
+    bx   r0
+    .pool
+
+; ----------------------------------------------------------------------------
+; Hook_DpadMoveCursor: skip empty Row 0 & wrap inside valid candidates
+; Live regs: r6 = &cursorX, r5 = &cursorY
+; ----------------------------------------------------------------------------
+.align 2
+Hook_DpadMoveCursor:
+    ldr  r3, ={FN_CUR_KB_ID}
+    bl   CallR3
+    cmp  r0, #3
+    bne  @@DpadCallOrig
+
+    mov  r2, #0
+    ldrsh r1, [r5, r2]
+    cmp  r1, #0
+    bne  @@DpadCallOrig
+
+    sub  sp, #8
+    mov  r0, sp
+    mov  r1, sp
+    add  r1, #2
+    ldr  r3, ={FN_GET_CURSOR_POS}
+    bl   CallR3
+    mov  r2, sp
+    mov  r3, #2
+    ldsh r4, [r2, r3]    ; oldRow
+    add  sp, #8
+
+    bl   CountVisibleCands
+    cmp  r0, #0
+    bne  @@DpadHasCands
+
+    cmp  r4, #1
+    bne  @@WrapToRow1
+    mov  r1, #3
+    b    @@StoreDpadRow
+@@WrapToRow1:
+    mov  r1, #1
+@@StoreDpadRow:
+    strh r1, [r5, #0]
+    b    @@DpadCallOrig
+
+@@DpadHasCands:
+    mov  r3, r0          ; nCand
+    mov  r2, #0
+    ldrsh r0, [r6, r2]   ; newCol
+    cmp  r4, #0
+    bne  @@DpadFromKeyRow
+
+    cmp  r0, #2
+    bne  @@CheckRightWrap
+    add  r0, r3, #2
+    b    @@StoreDpadCol
+@@CheckRightWrap:
+    cmp  r0, #3
+    blt  @@WrapCandStart
+    add  r1, r3, #2
+    cmp  r0, r1
+    ble  @@DpadCallOrig
+@@WrapCandStart:
+    mov  r0, #3
+    b    @@StoreDpadCol
+
+@@DpadFromKeyRow:
+    cmp  r0, #3
+    bge  @@CheckCandUpper
+    mov  r0, #3
+    b    @@StoreDpadCol
+@@CheckCandUpper:
+    add  r1, r3, #2
+    cmp  r0, r1
+    ble  @@DpadCallOrig
+    mov  r0, r1
+@@StoreDpadCol:
+    strh r0, [r6, #0]
+
+@@DpadCallOrig:
+    mov  r2, #0
+    ldrsh r0, [r6, r2]
+    ldrsh r1, [r5, r2]
+    ldr  r3, ={FN_MOVE_CURSOR_TO_GRID}
+    bl   CallR3
+    ldr  r3, ={RET_DPAD_MOVE_CURSOR}
+    bx   r3
+    .pool
+
+; ----------------------------------------------------------------------------
+; Hook_DrawKeyboardPageText(winId in r0, page in r1)
+; ----------------------------------------------------------------------------
+.align 2
+Hook_DrawKeyboardPageText:
+    cmp  r1, #3
+    bne  @@OrigDrawKbd
+    b    DrawPinyinPage
+@@OrigDrawKbd:
+    push {r4-r7, lr}
+    mov  r7, r8
+    push {r7}
+    sub  sp, #12
+    ldr  r3, ={RET_DRAW_KBD_PAGE_TEXT}
+    bx   r3
+    .pool
+
+; ----------------------------------------------------------------------------
+; Hook_MainKeys: intercept L/R in Input_Enabled (r1=gMain.newKeys, r2=taskPtr)
+; ----------------------------------------------------------------------------
+.align 2
+Hook_MainKeys:
+    ; Check original START button (0x08) first
+    mov  r0, #8
+    tst  r1, r0
+    beq  @@CheckLR
+    mov  r0, #9          ; INPUT_START
+    strh r0, [r2, #0xA]
+    ldr  r3, ={RET_MAIN_KEYS_IDLE}
+    bx   r3
+
+@@CheckLR:
+    push {r1, r2}
+    ldr  r3, ={FN_CUR_KB_ID}
+    bl   CallR3
+    pop  {r1, r2}
+    cmp  r0, #3
+    bne  @@CheckRSwap
+
+    ; On Pinyin page: check pyLen
+    ldr  r3, =0x00001E48
+    ldr  r0, ={RAM_NAMING_SCREEN_PTR}
+    ldr  r0, [r0]
+    ldrb r0, [r0, r3]
+    cmp  r0, #0
+    beq  @@CheckRSwap
+
+    ldr  r3, =0x00000100 ; R_BUTTON -> next candidate page
+    tst  r1, r3
+    bne  @@DoPageNext
+    ldr  r3, =0x00000200 ; L_BUTTON -> prev candidate page
+    tst  r1, r3
+    bne  @@DoPagePrev
+    b    @@GoDpad
+
+@@CheckRSwap:
+    ; Convenience: R button switches keyboard page when not paging candidates
+    ldr  r3, =0x00000100
+    tst  r1, r3
+    beq  @@GoDpad
+    mov  r0, #8          ; INPUT_SELECT -> swap page
+    strh r0, [r2, #0xA]
+    ldr  r3, ={RET_MAIN_KEYS_IDLE}
+    bx   r3
+
+@@DoPageNext:
+    mov  r0, #1
+    b    @@ApplyPageDelta
+@@DoPagePrev:
+    mov  r0, #1
+    neg  r0, r0
+@@ApplyPageDelta:
+    push {r2}
+    bl   PinyinStepPage
+    pop  {r2}
+    mov  r0, #0
+    strh r0, [r2, #0xA]
+    ldr  r3, ={RET_MAIN_KEYS_IDLE}
+    bx   r3
+
+@@GoDpad:
+    ldr  r3, ={RET_MAIN_KEYS_DPAD}
+    bx   r3
+    .pool
+
+.align 2
+PinyinStepPage:
+    push {r4-r5, lr}
+    mov  r4, r0          ; delta (+1 or -1)
+    ldr  r5, ={RAM_NAMING_SCREEN_PTR}
+    ldr  r5, [r5]
+    ldr  r0, =0x00001E6A
+    add  r0, r5, r0
+    ldrh r2, [r0, #0]    ; totalMatches
+    cmp  r2, #6
+    ble  @@StepBeepOnly
+    ldr  r0, =0x00001E49
+    add  r0, r5, r0
+    ldrb r1, [r0, #0]    ; cur candPage
+    cmp  r4, #0
+    blt  @@StepBack
+    add  r1, #1
+    mov  r3, #6
+    mul  r3, r1
+    cmp  r3, r2
+    blt  @@StoreNewPage
+    mov  r1, #0
+    b    @@StoreNewPage
+@@StepBack:
+    cmp  r1, #0
+    bgt  @@DecPage
+    ; Wrap to last page = (total - 1) / 6
+    sub  r0, r2, #1
+    mov  r1, #0
+@@Div6Loop:
+    cmp  r0, #6
+    blt  @@StoreNewPage
+    sub  r0, #6
+    add  r1, #1
+    b    @@Div6Loop
+@@DecPage:
+    sub  r1, #1
+@@StoreNewPage:
+    ldr  r0, =0x00001E49
+    add  r0, r5, r0
+    strb r1, [r0, #0]
+    ldr  r0, =0x00001E4A
+    add  r0, r5, r0
+    ldrb r0, [r0, #0]    ; activeWinId
+    bl   DrawPinyinPage
+    mov  r0, #5          ; SE_SELECT
+    ldr  r3, ={FN_PLAY_SE}
+    bl   CallR3
+    pop  {r4-r5, pc}
+@@StepBeepOnly:
+    mov  r0, #0x16       ; SE_BOO
+    ldr  r3, ={FN_PLAY_SE}
+    bl   CallR3
+    pop  {r4-r5, pc}
+    .pool
+
+; ----------------------------------------------------------------------------
+; Hook_AddTextCharacter
+; ----------------------------------------------------------------------------
+.align 2
+Hook_AddTextCharacter:
+    push {r4-r7, lr}
+    sub  sp, #8
+    ldr  r3, ={FN_CUR_KB_ID}
+    bl   CallR3
+    cmp  r0, #3
+    beq  @@InPinyinAdd
+    ; Restore original AddTextCharacter prologue & jump to bl GetCursorPos
+    add  sp, #8
+    pop  {r4-r7}
+    pop  {r3}
+    mov  lr, r3
+    push {r4, lr}
+    sub  sp, #4
+    mov  r4, sp
+    add  r4, #2
+    mov  r0, sp
+    mov  r1, r4
+    ldr  r3, ={RET_ADD_TEXT_CHAR_ORIG}
+    bx   r3
+
+@@InPinyinAdd:
+    ldr  r4, ={RAM_NAMING_SCREEN_PTR}
+    ldr  r4, [r4]
+
+    mov  r0, sp          ; &col
+    mov  r1, sp
+    add  r1, #2          ; &row
+    ldr  r3, ={FN_GET_CURSOR_POS}
+    bl   CallR3
+    mov  r0, sp
+    mov  r1, #0
+    ldsh r5, [r0, r1]    ; col
+    mov  r1, #2
+    ldsh r6, [r0, r1]    ; row
+    cmp  r6, #0
+    bne  @@PressedKeyRow
+
+    cmp  r5, #3
+    blt  @@ClearPyOnly
+    sub  r0, r5, #3
+    lsl  r0, r0, #1
+    ldr  r1, =0x00001E4C
+    add  r1, r4, r1
+    add  r1, r1, r0
+    ldrb r6, [r1, #0]    ; hi
+    ldrb r7, [r1, #1]    ; lo
+    cmp  r6, #0
+    bne  @@HaveCand
+    b    @@BuzzFail
+@@HaveCand:
+    ldr  r3, ={FN_GET_TEXT_POS}
+    bl   CallR3
+    lsl  r0, r0, #24
+    lsr  r5, r0, #24     ; curPos
+    ldr  r1, =0x00001E28
+    add  r0, r4, r1
+    ldr  r0, [r0, #0]    ; template ptr
+    ldrb r2, [r0, #1]    ; maxChars
+    add  r0, r5, #2
+    cmp  r0, r2
+    ble  @@LenFits
+    b    @@BuzzFail
+@@LenFits:
+    ldr  r3, =0x00001800
+    add  r3, r4, r3
+    add  r3, r3, r5
+    strb r6, [r3, #0]
+    strb r7, [r3, #1]
+    cmp  r0, r2
+    bge  @@SkipTerm
+    mov  r1, #0xFF
+    strb r1, [r3, #2]
+@@SkipTerm:
+    ; Clear pyBuf & candPage
+    mov  r0, #0
+    ldr  r1, =0x00001E48
+    add  r1, r4, r1
+    strb r0, [r1, #0]
+    strb r0, [r1, #1]
+    ldr  r1, =0x00001E40
+    add  r1, r4, r1
+    str  r0, [r1, #0]
+    str  r0, [r1, #4]
+
+    ldr  r3, ={FN_UPDATE_NAME_DISP}
+    bl   CallR3
+    mov  r0, #3
+    ldr  r3, ={FN_COPY_BG_TILEMAP_BUF}
+    bl   CallR3
+    ldr  r0, =0x00001E4A
+    add  r0, r4, r0
+    ldrb r0, [r0, #0]
+    bl   DrawPinyinPage
+    mov  r0, #5          ; SE_SELECT
+    ldr  r3, ={FN_PLAY_SE}
+    bl   CallR3
+
+    ; Return 1 (move to OK) only when buffer is completely full
+    ldr  r3, ={FN_GET_TEXT_POS}
+    bl   CallR3
+    lsl  r0, r0, #24
+    lsr  r0, r0, #24
+    ldr  r1, =0x00001E28
+    add  r1, r4, r1
+    ldr  r1, [r1, #0]
+    ldrb r1, [r1, #1]
+    add  r2, r0, #1
+    cmp  r2, r1
+    bge  @@BufFullJumpOK
+    mov  r0, #0
+    b    @@AddDone
+@@BufFullJumpOK:
+    ldr  r3, =0x00001800
+    add  r3, r4, r3
+    add  r3, r3, r0
+    ldrb r0, [r3, #0]
+    cmp  r0, #0xFF
+    beq  @@ReturnNotFull
+    mov  r0, #1
+    b    @@AddDone
+@@ReturnNotFull:
+    mov  r0, #0
+    b    @@AddDone
+
+@@ClearPyOnly:
+    ldr  r0, =0x00001E48
+    add  r0, r4, r0
+    ldrb r1, [r0, #0]
+    cmp  r1, #0
+    beq  @@BuzzFail
+    mov  r1, #0
+    strb r1, [r0, #0]
+    strb r1, [r0, #1]
+    ldr  r0, =0x00001E40
+    add  r0, r4, r0
+    str  r1, [r0, #0]
+    ldr  r0, =0x00001E4A
+    add  r0, r4, r0
+    ldrb r0, [r0, #0]
+    bl   DrawPinyinPage
+    mov  r0, #0x17
+    ldr  r3, ={FN_PLAY_SE}
+    bl   CallR3
+    mov  r0, #0
+    b    @@AddDone
+
+@@PressedKeyRow:
+    sub  r0, r6, #1
+    mov  r1, #9
+    mul  r0, r1
+    add  r0, r0, r5      ; 0..26
+    cmp  r0, #26
+    beq  @@KeyBackspace
+    mov  r6, #0x61
+    add  r6, r6, r0      ; 'a' + keyIdx
+    ldr  r0, =0x00001E48
+    add  r0, r4, r0
+    ldrb r1, [r0, #0]
+    cmp  r1, #6
+    bge  @@BuzzFail
+    ldr  r2, =0x00001E40
+    add  r2, r4, r2
+    strb r6, [r2, r1]
+    add  r1, #1
+    mov  r3, #0
+    strb r3, [r2, r1]
+    strb r1, [r0, #0]
+    strb r3, [r0, #1]
+    ldr  r0, =0x00001E4A
+    add  r0, r4, r0
+    ldrb r0, [r0, #0]
+    bl   DrawPinyinPage
+    mov  r0, #5
+    ldr  r3, ={FN_PLAY_SE}
+    bl   CallR3
+    mov  r0, #0
+    b    @@AddDone
+
+@@KeyBackspace:
+    bl   DoChineseDelete
+    mov  r0, #0
+    b    @@AddDone
+
+@@BuzzFail:
+    mov  r0, #0x16
+    ldr  r3, ={FN_PLAY_SE}
+    bl   CallR3
+    mov  r0, #0
+
+@@AddDone:
+    add  sp, #8
+    pop  {r4-r7, pc}
+    .pool
+
+; ----------------------------------------------------------------------------
+; Hook_DeleteTextCharacter / DoChineseDelete
+; ----------------------------------------------------------------------------
+.align 2
+Hook_DeleteTextCharacter:
+    b    DoChineseDelete
+
+.align 2
+DoChineseDelete:
+    push {r4-r7, lr}
+    ldr  r4, ={RAM_NAMING_SCREEN_PTR}
+    ldr  r4, [r4]
+
+    ldr  r3, ={FN_CUR_KB_ID}
+    bl   CallR3
+    cmp  r0, #3
+    bne  @@DelFromName
+    ldr  r0, =0x00001E48
+    add  r0, r4, r0
+    ldrb r1, [r0, #0]
+    cmp  r1, #0
+    beq  @@DelFromName
+    sub  r1, #1
+    strb r1, [r0, #0]
+    mov  r2, #0
+    strb r2, [r0, #1]
+    ldr  r0, =0x00001E40
+    add  r0, r4, r0
+    strb r2, [r0, r1]
+    ldr  r0, =0x00001E4A
+    add  r0, r4, r0
+    ldrb r0, [r0, #0]
+    bl   DrawPinyinPage
+    mov  r0, #0x17
+    ldr  r3, ={FN_PLAY_SE}
+    bl   CallR3
+    pop  {r4-r7, pc}
+
+@@DelFromName:
+    ldr  r5, =0x00001800
+    add  r5, r4, r5      ; textBuffer base
+    ldr  r0, =0x00001E28
+    add  r0, r4, r0
+    ldr  r0, [r0, #0]
+    ldrb r6, [r0, #1]    ; maxChars
+    mov  r1, #0          ; curIdx
+    mov  r2, #0          ; prevStart
+    mov  r3, #0          ; prevLen
+@@ScanLoop:
+    cmp  r1, r6
+    bge  @@ScanDone
+    ldrb r0, [r5, r1]
+    cmp  r0, #0xFF
+    beq  @@ScanDone
+    cmp  r0, #0
+    beq  @@ScanDone
+    mov  r2, r1
+    cmp  r0, #{HANZI_HI_MIN}
+    blt  @@Scan1B
+    cmp  r0, #{HANZI_HI_MAX}
+    bgt  @@Scan1B
+    add  r7, r1, #1
+    cmp  r7, r6
+    bge  @@Scan1B
+    mov  r3, #2
+    add  r1, #2
+    b    @@ScanLoop
+@@Scan1B:
+    mov  r3, #1
+    add  r1, #1
+    b    @@ScanLoop
+
+@@ScanDone:
+    cmp  r3, #0
+    beq  @@EmptyNameDel
+    mov  r0, #0xFF
+    strb r0, [r5, r2]
+    cmp  r3, #2
+    bne  @@SingleCleared
+    add  r7, r2, #1
+    strb r0, [r5, r7]
+@@SingleCleared:
+    ldr  r3, ={FN_UPDATE_NAME_DISP}
+    bl   CallR3
+    mov  r0, #3
+    ldr  r3, ={FN_COPY_BG_TILEMAP_BUF}
+    bl   CallR3
+@@EmptyNameDel:
+    ldr  r3, ={FN_GET_KEY_ROLE}
+    bl   CallR3
+    lsl  r0, r0, #24
+    lsr  r0, r0, #24
+    cmp  r0, #0
+    beq  @@FlashBackBtn
+    cmp  r0, #2
+    bne  @@PlayDelSE
+@@FlashBackBtn:
+    mov  r0, #1
+    mov  r1, #0
+    mov  r2, #1
+    ldr  r3, ={FN_TRY_BTN_FLASH}
+    bl   CallR3
+@@PlayDelSE:
+    mov  r0, #0x17
+    ldr  r3, ={FN_PLAY_SE}
+    bl   CallR3
+    pop  {r4-r7, pc}
+    .pool
+
+; ----------------------------------------------------------------------------
+; Hook_UpdateNameDisplay (DrawTextEntry): 2-byte Hanzi (+12px) & 1-byte (+8px)
+; ----------------------------------------------------------------------------
+.align 2
+Hook_UpdateNameDisplay:
+    push {r4-r7, lr}
+    mov  r7, r10
+    mov  r6, r9
+    mov  r5, r8
+    push {r5-r7}
+    sub  sp, #16
+
+    ldr  r4, ={RAM_NAMING_SCREEN_PTR}
+    ldr  r4, [r4]
+
+    ldr  r0, =0x00001E16
+    add  r0, r4, r0
+    ldrh r0, [r0, #0]    ; inputCharBaseXPos
+    sub  r0, #64
+    cmp  r0, #0
+    bge  @@BaseXOk
+    mov  r0, #0
+@@BaseXOk:
+    mov  r8, r0          ; curX inside WIN_TEXT_ENTRY
+
+    ldr  r0, =0x00001E13
+    add  r0, r4, r0
+    ldrb r5, [r0, #0]    ; WIN_TEXT_ENTRY winId
+    mov  r0, r5
+    mov  r1, #0x11
+    ldr  r3, ={FN_FILL_WINDOW_PIXEL_BUF}
+    bl   CallR3
+
+    ldr  r0, =0x00001E28
+    add  r0, r4, r0
+    ldr  r0, [r0, #0]
+    ldrb r7, [r0, #1]    ; maxChars
+    ldr  r1, =0x00001E4B
+    add  r1, r4, r1
+    strb r7, [r1, #0]    ; cache maxChars
+
+    ldr  r0, =0x00001E58
+    add  r0, r4, r0
+    mov  r9, r0          ; nameByteX[16]
+    ldr  r0, =0x00001800
+    add  r0, r4, r0
+    mov  r10, r0         ; textBuffer
+
+    mov  r6, #0          ; byteIdx
+@@DrawCharLoop:
+    cmp  r6, r7
+    bge  @@DrawCharDone
+    mov  r1, r10
+    ldrb r0, [r1, r6]
+    cmp  r0, #0xFF
+    beq  @@DrawCharDone
+    cmp  r0, #0
+    beq  @@DrawCharDone
+
+    mov  r2, r8
+    mov  r3, r9
+    strb r2, [r3, r6]
+
+    ; Check 2-byte Chinese (HANZI_HI_MIN..HANZI_HI_MAX)
+    cmp  r0, #{HANZI_HI_MIN}
+    blt  @@SingleByteChar
+    cmp  r0, #{HANZI_HI_MAX}
+    bgt  @@SingleByteChar
+    add  r2, r6, #1
+    cmp  r2, r7
+    bge  @@SingleByteChar
+
+    ldrb r1, [r1, r2]    ; lo byte
+    add  r3, sp, #12
+    strb r0, [r3, #0]
+    strb r1, [r3, #1]
+    mov  r0, #0xFF
+    strb r0, [r3, #2]
+
+    mov  r1, r9
+    strb r0, [r1, r2]    ; nameByteX[i+1] = 0xFF (2nd byte marker)
+
+    mov  r0, #1
+    str  r0, [sp, #0]    ; y = 1
+    mov  r0, #0xFF
+    str  r0, [sp, #4]    ; speed = 0xFF (TEXT_SKIP_DRAW)
+    mov  r0, #0
+    str  r0, [sp, #8]    ; callback = NULL
+    ldr  r0, ={FN_ADD_TEXT_PRINTER_PARAM}
+    mov  r12, r0
+    mov  r0, r5          ; winId
+    mov  r1, #2          ; FONT_NORMAL in BPRE
+    add  r2, sp, #12
+    mov  r3, r8          ; curX
+    bl   CallR12
+
+    mov  r0, r8
+    add  r0, #12
+    mov  r8, r0
+    add  r6, #2
+    b    @@DrawCharLoop
+
+@@SingleByteChar:
+    add  r3, sp, #12
+    strb r0, [r3, #0]
+    mov  r0, #0xFF
+    strb r0, [r3, #1]
+
+    mov  r0, #1
+    str  r0, [sp, #0]
+    mov  r0, #0xFF
+    str  r0, [sp, #4]
+    mov  r0, #0
+    str  r0, [sp, #8]
+    ldr  r0, ={FN_ADD_TEXT_PRINTER_PARAM}
+    mov  r12, r0
+    mov  r0, r5
+    mov  r1, #2          ; FONT_NORMAL in BPRE
+    add  r2, sp, #12
+    mov  r3, r8
+    bl   CallR12
+
+    mov  r0, r8
+    add  r0, #8
+    mov  r8, r0
+    add  r6, #1
+    b    @@DrawCharLoop
+
+@@DrawCharDone:
+    ldr  r0, =0x00001E68
+    add  r0, r4, r0
+    strb r6, [r0, #0]    ; nameEndByte
+    mov  r1, r8
+    strb r1, [r0, #1]    ; nameEndX
+
+    ldr  r3, ={FN_TRY_DRAW_GENDER}
+    bl   CallR3
+    mov  r0, r5
+    mov  r1, #2
+    ldr  r3, ={FN_COPY_WINDOW_TO_VRAM}
+    bl   CallR3
+    mov  r0, r5
+    ldr  r3, ={FN_PUT_WINDOW_TILEMAP}
+    bl   CallR3
+
+    add  sp, #16
+    pop  {r5-r7}
+    mov  r8, r5
+    mov  r9, r6
+    mov  r10, r7
+    pop  {r4-r7, pc}
+    .pool
+
+; ----------------------------------------------------------------------------
+; Hook_UnderlineCallback (SpriteCB_Underscore): positions underline by visual X
+; ----------------------------------------------------------------------------
+.align 2
+Hook_UnderlineCallback:
+    push {r4-r7, lr}
+    mov  r4, r0          ; sprite ptr
+    ldr  r5, ={RAM_NAMING_SCREEN_PTR}
+    ldr  r5, [r5]
+
+    ldrh r6, [r4, #0x2E] ; slot index (0..maxChars-1)
+    ldr  r0, =0x00001E68
+    add  r0, r5, r0
+    ldrb r7, [r0, #0]    ; nameEndByte
+    ldrb r1, [r0, #1]    ; nameEndX
+
+    ldr  r0, =0x00001E16
+    add  r0, r5, r0
+    ldrh r0, [r0, #0]
+    sub  r0, #64
+    cmp  r0, #0
+    bge  @@U_BaseOk
+    mov  r0, #0
+@@U_BaseOk:
+    ldr  r2, =0x00001E4B
+    add  r2, r5, r2
+    ldrb r2, [r2, #0]    ; maxChars
+    cmp  r2, #0
+    beq  @@U_Done
+
+    cmp  r6, r7
+    bge  @@U_AtOrAfterEnd
+    ldr  r3, =0x00001E58
+    add  r3, r5, r3
+    ldrb r3, [r3, r6]
+    cmp  r3, #0xFF
+    beq  @@U_Hide
+    add  r3, #67         ; 64 (WIN_TEXT_ENTRY left) + 3 (BPRE underscore center)
+    strh r3, [r4, #0x20]
+    b    @@U_Static
+
+@@U_AtOrAfterEnd:
+    bne  @@U_AfterEnd
+    add  r1, #67
+    strh r1, [r4, #0x20]
+    mov  r3, r4
+    add  r3, #0x3E
+    ldrb r0, [r3, #0]
+    mov  r1, #4
+    bic  r0, r1
+    strb r0, [r3, #0]
+    b    @@U_Blink
+
+@@U_AfterEnd:
+    sub  r3, r6, r7
+    lsl  r3, r3, #3
+    add  r1, r1, r3
+    sub  r2, r2, #1
+    lsl  r2, r2, #3
+    add  r0, r0, r2
+    cmp  r1, r0
+    bgt  @@U_Hide
+    add  r1, #67
+    strh r1, [r4, #0x20]
+
+@@U_Static:
+    mov  r3, r4
+    add  r3, #0x3E
+    ldrb r0, [r3, #0]
+    mov  r1, #4
+    bic  r0, r1
+    strb r0, [r3, #0]
+    mov  r0, #0
+    strh r0, [r4, #0x26]
+    strh r0, [r4, #0x30]
+    strh r0, [r4, #0x32]
+    b    @@U_Done
+
+@@U_Hide:
+    mov  r3, r4
+    add  r3, #0x3E
+    ldrb r0, [r3, #0]
+    mov  r1, #4
+    orr  r0, r1
+    strb r0, [r3, #0]
+    b    @@U_Done
+
+@@U_Blink:
+    ldrh r0, [r4, #0x30]
+    lsl  r0, r0, #1
+    ldr  r1, ={TBL_UNDERLINE_BLINK}
+    add  r0, r0, r1
+    ldrh r0, [r0, #0]
+    strh r0, [r4, #0x26]
+    ldrh r0, [r4, #0x32]
+    add  r0, #1
+    strh r0, [r4, #0x32]
+    cmp  r0, #8
+    ble  @@U_Done
+    ldrh r0, [r4, #0x30]
+    add  r0, #1
+    mov  r1, #3
+    and  r0, r1
+    strh r0, [r4, #0x30]
+    mov  r0, #0
+    strh r0, [r4, #0x32]
+
+@@U_Done:
+    pop  {r4-r7, pc}
+    .pool
